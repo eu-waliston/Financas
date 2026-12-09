@@ -41,7 +41,7 @@ export function FinanceProvider({ children }) {
 
   useEffect(() => {
     if (state.loaded) {
-      AsyncStorage.setItem(KEY, JSON.stringify({ transactions: state.transactions, budgets: state.budgets })).catch(() => {});
+      AsyncStorage.setItem(KEY, JSON.stringify({ transactions: state.transactions, budgets: state.budgets })).catch(() => { });
     }
   }, [state.transactions, state.budgets, state.loaded]);
 

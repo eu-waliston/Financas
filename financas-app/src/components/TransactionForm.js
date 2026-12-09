@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Modal, View, Text, TextInput, TouchableOpacity, ScrollView, StyleSheet, KeyboardAvoidingView, Platform, Alert } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { C, CATEGORIES } from '../theme';
@@ -12,6 +12,7 @@ export default function TransactionForm() {
   const [desc, setDesc] = useState('');
   const [category, setCategory] = useState('outros');
   const [date, setDate] = useState(isoToBR(todayISO()));
+  const amountInputRef = useRef(null);
 
   useEffect(() => {
     if (!form.visible) return;
@@ -66,9 +67,32 @@ export default function TransactionForm() {
 
           <View>
             <Text style={s.label}>Valor</Text>
-            <Text style={[s.amount, { color }]}>{formatBRL(amount)}</Text>
-            <TextInput style={s.hidden} keyboardType="number-pad" value={digits} onChangeText={(v) => setDigits(v.replace(/\D/g, '').slice(0, 11))} autoFocus={!form.editing} />
-            <Text style={s.hint}>Digite os números; os centavos entram sozinhos.</Text>
+
+            <TouchableOpacity
+              activeOpacity={1}
+              onPress={() => amountInputRef.current?.focus()}
+              style={s.amountContainer}
+            >
+              <Text style={[s.amount, { color }]}>
+                {formatBRL(amount)}
+              </Text>
+
+              <TextInput
+                ref={amountInputRef}
+                style={s.amountInput}
+                keyboardType="number-pad"
+                value={digits}
+                onChangeText={(v) =>
+                  setDigits(v.replace(/\D/g, '').slice(0, 11))
+                }
+                autoFocus={!form.editing}
+                caretHidden
+              />
+            </TouchableOpacity>
+
+            <Text style={s.hint}>
+              Digite os números; os centavos entram sozinhos.
+            </Text>
           </View>
 
           <View>
@@ -120,4 +144,18 @@ const s = StyleSheet.create({
   chipTxt: { fontSize: 13, fontWeight: '600', color: C.ink },
   save: { margin: 20, padding: 16, borderRadius: 14, alignItems: 'center' },
   saveTxt: { color: '#fff', fontSize: 16, fontWeight: '800' },
+  amountContainer: {
+    position: 'relative',
+    justifyContent: 'center',
+    minHeight: 52,
+  },
+
+  amountInput: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    top: 0,
+    bottom: 0,
+    opacity: 0,
+  },
 });
