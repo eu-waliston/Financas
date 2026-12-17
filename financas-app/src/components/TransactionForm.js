@@ -1,161 +1,111 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Modal, View, Text, TextInput, TouchableOpacity, ScrollView, StyleSheet, KeyboardAvoidingView, Platform, Alert } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
-import { C, CATEGORIES } from '../theme';
-import { formatBRL, todayISO, isoToBR, brToISO } from '../utils';
+import React, { useEffect, useState } from 'react';
+import { Alert } from 'react-native';
+import { useTheme, CATEGORIES } from '../theme';
+import { todayISO, uid } from '../utils';
 import { useFinance } from '../store';
+import { Sheet, Segmented, MoneyField, TextField, DateField, Chips, Label } from './ui';
+
+const REPEAT = [
+  { id: 'none', label: 'Não repete' },
+  { id: 'monthly', label: 'Mensal' },
+  { id: 'weekly', label: 'Semanal' },
+  { id: 'yearly', label: 'Anual' },
+];
 
 export default function TransactionForm() {
-  const { form, closeForm, saveTx } = useFinance();
+  const C = useTheme();
+  const { state, form, closeForm, saveTx, saveRecurring } = useFinance();
   const [type, setType] = useState('out');
-  const [digits, setDigits] = useState('');
+  const [cents, setCents] = useState(0);
   const [desc, setDesc] = useState('');
   const [category, setCategory] = useState('outros');
-  const [date, setDate] = useState(isoToBR(todayISO()));
-  const amountInputRef = useRef(null);
+  const [date, setDate] = useState(todayISO());
+  const [source, setSource] = useState('');
+  const [repeat, setRepeat] = useState('none');
+  const [count, setCount] = useState('');
 
   useEffect(() => {
     if (!form.visible) return;
     const e = form.editing;
     setType(e ? e.type : 'out');
-    setDigits(e ? String(Math.round(e.amount * 100)) : '');
+    setCents(e ? e.cents : 0);
     setDesc(e ? e.description : '');
     setCategory(e ? e.category : 'outros');
-    setDate(isoToBR(e ? e.date : todayISO()));
-  }, [form.visible, form.editing]);
+    setDate(e ? e.date : todayISO());
+    setSource(e ? (e.cardId ? `card:${e.cardId}` : `acc:${e.accountId}`) : `acc:${state.accounts[0].id}`);
+    setRepeat(form.preset?.repeat || 'none');
+    setCount('');
+  }, [form.visible, form.editing, form.preset]);
 
-  const amount = (parseInt(digits || '0', 10) || 0) / 100;
   const color = type === 'in' ? C.in : C.out;
-
   const switchType = (t) => {
     setType(t);
-    setCategory(CATEGORIES[t].at(-1).id);
+    setCategory(CATEGORIES[t][CATEGORIES[t].length - 1].id);
+    if (t === 'in' && source.startsWith('card:')) setSource(`acc:${state.accounts[0].id}`);
   };
 
-  const onDate = (v) => {
-    const d = v.replace(/\D/g, '').slice(0, 8);
-    setDate([d.slice(0, 2), d.slice(2, 4), d.slice(4)].filter(Boolean).join('/'));
-  };
+  const sources = [
+    ...state.accounts.map((a) => ({ id: `acc:${a.id}`, label: a.name, icon: 'wallet-outline' })),
+    ...(type === 'out' ? state.cards.map((c) => ({ id: `card:${c.id}`, label: c.name, icon: 'card-outline' })) : []),
+  ];
 
   const submit = () => {
-    const iso = brToISO(date);
-    if (amount <= 0) return Alert.alert('Valor inválido', 'Informe um valor maior que zero.');
-    if (!iso) return Alert.alert('Data inválida', 'Use o formato DD/MM/AAAA.');
+    if (cents <= 0) return Alert.alert('Valor inválido', 'Informe um valor maior que zero.');
+    const onCard = source.startsWith('card:');
+    const ref = source.slice(source.indexOf(':') + 1);
+
+    if (repeat !== 'none' && !form.editing) {
+      const n = parseInt(count, 10);
+      saveRecurring({
+        id: uid(), type, cents, category, description: desc.trim(), frequency: repeat, startDate: date,
+        accountId: onCard ? null : ref, cardId: onCard ? ref : null,
+        count: n > 0 ? n : null, generated: 0,
+      });
+      return closeForm();
+    }
+
+    const base = { ...(form.editing || {}) };
+    delete base.accountId;
+    delete base.cardId;
     saveTx({
+      ...base,
       id: form.editing?.id || `${Date.now()}${Math.floor(Math.random() * 1000)}`,
-      type, amount, category, description: desc.trim(), date: iso,
+      type, cents, category, description: desc.trim(), date, kind: 'normal',
+      ...(onCard ? { cardId: ref } : { accountId: ref }),
     });
     closeForm();
   };
 
   return (
-    <Modal visible={form.visible} animationType="slide" onRequestClose={closeForm}>
-      <KeyboardAvoidingView style={{ flex: 1, backgroundColor: C.paper }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <View style={s.header}>
-          <TouchableOpacity onPress={closeForm} hitSlop={12}><Ionicons name="close" size={26} color={C.ink} /></TouchableOpacity>
-          <Text style={s.hTitle}>{form.editing ? 'Editar lançamento' : 'Novo lançamento'}</Text>
-          <View style={{ width: 26 }} />
-        </View>
-        <ScrollView contentContainerStyle={{ padding: 20, gap: 18 }} keyboardShouldPersistTaps="handled">
-          <View style={s.toggle}>
-            {[['out', 'Saída'], ['in', 'Entrada']].map(([t, l]) => (
-              <TouchableOpacity key={t} style={[s.tBtn, type === t && { backgroundColor: t === 'in' ? C.in : C.out }]} onPress={() => switchType(t)}>
-                <Text style={[s.tTxt, type === t && { color: '#fff' }]}>{l}</Text>
-              </TouchableOpacity>
-            ))}
-          </View>
-
-          <View>
-            <Text style={s.label}>Valor</Text>
-
-            <TouchableOpacity
-              activeOpacity={1}
-              onPress={() => amountInputRef.current?.focus()}
-              style={s.amountContainer}
-            >
-              <Text style={[s.amount, { color }]}>
-                {formatBRL(amount)}
-              </Text>
-
-              <TextInput
-                ref={amountInputRef}
-                style={s.amountInput}
-                keyboardType="number-pad"
-                value={digits}
-                onChangeText={(v) =>
-                  setDigits(v.replace(/\D/g, '').slice(0, 11))
-                }
-                autoFocus={!form.editing}
-                caretHidden
-              />
-            </TouchableOpacity>
-
-            <Text style={s.hint}>
-              Digite os números; os centavos entram sozinhos.
-            </Text>
-          </View>
-
-          <View>
-            <Text style={s.label}>Descrição</Text>
-            <TextInput style={s.input} value={desc} onChangeText={setDesc} placeholder="Ex.: Supermercado" placeholderTextColor={C.muted} />
-          </View>
-
-          <View>
-            <Text style={s.label}>Data</Text>
-            <TextInput style={s.input} value={date} onChangeText={onDate} keyboardType="number-pad" placeholder="DD/MM/AAAA" placeholderTextColor={C.muted} />
-          </View>
-
-          <View>
-            <Text style={s.label}>Categoria</Text>
-            <View style={s.chips}>
-              {CATEGORIES[type].map((c) => {
-                const on = category === c.id;
-                return (
-                  <TouchableOpacity key={c.id} style={[s.chip, on && { backgroundColor: color, borderColor: color }]} onPress={() => setCategory(c.id)}>
-                    <Ionicons name={c.icon} size={16} color={on ? '#fff' : C.ink} />
-                    <Text style={[s.chipTxt, on && { color: '#fff' }]}>{c.nome}</Text>
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
-          </View>
-        </ScrollView>
-        <TouchableOpacity style={[s.save, { backgroundColor: color }]} onPress={submit}>
-          <Text style={s.saveTxt}>Salvar lançamento</Text>
-        </TouchableOpacity>
-      </KeyboardAvoidingView>
-    </Modal>
+    <Sheet
+      visible={form.visible} onClose={closeForm} onSave={submit} saveColor={color}
+      title={form.editing ? 'Editar lançamento' : 'Novo lançamento'} saveLabel={repeat !== 'none' && !form.editing ? 'Salvar recorrência' : 'Salvar lançamento'}
+    >
+      <Segmented value={type} onChange={switchType} options={[{ id: 'out', label: 'Saída', color: C.out }, { id: 'in', label: 'Entrada', color: C.in }]} />
+      <MoneyField cents={cents} onChange={setCents} color={color} autoFocus={!form.editing} />
+      <TextField label="Descrição" value={desc} onChangeText={setDesc} placeholder="Ex.: Supermercado" />
+      <DateField label={repeat !== 'none' && !form.editing ? 'Primeira data' : 'Data'} value={date} onChange={setDate} />
+      {sources.length > 1 || state.cards.length > 0 ? (
+        <>
+          <Label>{type === 'out' ? 'Pago com' : 'Recebido em'}</Label>
+          <Chips options={sources} value={source} onChange={setSource} color={color} />
+        </>
+      ) : null}
+      <Label>Categoria</Label>
+      <Chips options={CATEGORIES[type].map((c) => ({ id: c.id, label: c.nome, icon: c.icon }))} value={category} onChange={setCategory} color={color} />
+      {!form.editing ? (
+        <>
+          <Label>Repetir</Label>
+          <Chips options={REPEAT} value={repeat} onChange={setRepeat} color={color} />
+          {repeat !== 'none' ? (
+            <TextField
+              label="Número de parcelas" value={count} keyboardType="number-pad" placeholder="Vazio = sem data final"
+              onChangeText={(v) => setCount(v.replace(/\D/g, '').slice(0, 3))}
+              hint="Para compras parceladas, escolha Mensal e informe as parcelas. Cada parcela cai na fatura do mês certo."
+            />
+          ) : null}
+        </>
+      ) : null}
+    </Sheet>
   );
 }
-
-const s = StyleSheet.create({
-  header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 20, paddingTop: 50, paddingBottom: 12 },
-  hTitle: { fontSize: 17, fontWeight: '700', color: C.ink },
-  toggle: { flexDirection: 'row', backgroundColor: C.line, borderRadius: 12, padding: 4 },
-  tBtn: { flex: 1, paddingVertical: 10, borderRadius: 9, alignItems: 'center' },
-  tTxt: { fontWeight: '700', color: C.ink },
-  label: { fontSize: 13, color: C.muted, marginBottom: 6, fontWeight: '600' },
-  amount: { fontSize: 38, fontWeight: '800' },
-  hidden: { position: 'absolute', opacity: 0, height: 1, width: 1 },
-  hint: { fontSize: 12, color: C.muted, marginTop: 2 },
-  input: { backgroundColor: C.card, borderRadius: 12, borderWidth: 1, borderColor: C.line, padding: 14, fontSize: 16, color: C.ink },
-  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  chip: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 8, paddingHorizontal: 12, borderRadius: 20, borderWidth: 1, borderColor: C.line, backgroundColor: C.card },
-  chipTxt: { fontSize: 13, fontWeight: '600', color: C.ink },
-  save: { margin: 20, padding: 16, borderRadius: 14, alignItems: 'center' },
-  saveTxt: { color: '#fff', fontSize: 16, fontWeight: '800' },
-  amountContainer: {
-    position: 'relative',
-    justifyContent: 'center',
-    minHeight: 52,
-  },
-
-  amountInput: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    top: 0,
-    bottom: 0,
-    opacity: 0,
-  },
-});

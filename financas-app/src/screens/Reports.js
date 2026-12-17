@@ -1,47 +1,53 @@
 import React, { useMemo } from 'react';
-import { View, Text, ScrollView, TouchableOpacity, Share, StyleSheet, Alert } from 'react-native';
+import { View, Text, ScrollView, TouchableOpacity, StyleSheet, Alert } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { C, catById } from '../theme';
-import { formatBRL, shiftYM, shortMonth, isoToBR } from '../utils';
+import { useTheme, catById } from '../theme';
+import { formatBRL, shortMonth } from '../utils';
+import { monthSeries, toCSV, exportData } from '../logic';
+import { shareCSV, shareBackup, pickBackup } from '../files';
 import { useFinance } from '../store';
 import MonthPicker from '../components/MonthPicker';
 
 export default function Reports() {
-  const { state, month, totals, monthTx, resetAll } = useFinance();
+  const C = useTheme();
+  const s = useMemo(() => makeStyles(C), [C]);
+  const { state, month, totals, monthTx, resetAll, importData } = useFinance();
 
-  const series = useMemo(() => {
-    const months = [-5, -4, -3, -2, -1, 0].map((d) => shiftYM(month, d));
-    return months.map((m) => {
-      const r = { m, in: 0, out: 0 };
-      state.transactions.forEach((t) => { if (t.date.startsWith(m)) r[t.type] += t.amount; });
-      return r;
-    });
-  }, [state.transactions, month]);
+  const series = useMemo(() => monthSeries(state.transactions, month), [state.transactions, month]);
   const max = Math.max(1, ...series.flatMap((r) => [r.in, r.out]));
-
   const cats = Object.entries(totals.byCat).sort((a, b) => b[1] - a[1]);
 
-  const exportCSV = () => {
-    const rows = ['data;tipo;categoria;descricao;valor'].concat(
-      monthTx.map((t) => `${isoToBR(t.date)};${t.type === 'in' ? 'entrada' : 'saida'};${catById(t.category).nome};${(t.description || '').replace(/;/g, ',')};${t.amount.toFixed(2).replace('.', ',')}`)
-    );
-    Share.share({ message: rows.join('\n'), title: `financas-${month}.csv` });
+  const run = (fn, msg) => async () => {
+    try { await fn(); } catch (e) { Alert.alert('Não foi possível concluir', msg || e.message); }
   };
 
+  const sourceName = (t) =>
+    t.cardId ? state.cards.find((c) => c.id === t.cardId)?.name || '' : state.accounts.find((a) => a.id === t.accountId)?.name || '';
+  const exportCSV = run(() => shareCSV(month, toCSV(monthTx, (id) => catById(id).nome, sourceName)));
+  const exportBackup = run(() => shareBackup(exportData(state)));
+  const importBackup = run(async () => {
+    const data = await pickBackup();
+    if (!data) return;
+    Alert.alert('Importar backup', `Substituir os dados atuais por ${data.transactions.length} lançamentos do arquivo?`, [
+      { text: 'Cancelar', style: 'cancel' },
+      { text: 'Importar', style: 'destructive', onPress: () => importData(data) },
+    ]);
+  }, 'O arquivo escolhido não é um backup válido.');
+
   const confirmReset = () =>
-    Alert.alert('Apagar todos os dados', 'Todos os lançamentos e orçamentos serão removidos deste aparelho. Essa ação não pode ser desfeita.', [
+    Alert.alert('Apagar todos os dados', 'Todos os lançamentos e orçamentos serão removidos deste aparelho. Essa ação não pode ser desfeita. Faça um backup antes, se precisar.', [
       { text: 'Cancelar', style: 'cancel' },
       { text: 'Apagar tudo', style: 'destructive', onPress: resetAll },
     ]);
 
   return (
     <SafeAreaView style={s.safe} edges={['top']}>
-      <ScrollView contentContainerStyle={{ padding: 20, paddingBottom: 140 }}>
+      <ScrollView contentContainerStyle={{ padding: 20, paddingBottom: 150 }}>
         <MonthPicker />
-        <Text style={s.section}>Entradas e saídas, 6 meses</Text>
+        <Text style={s.section} accessibilityRole="header">Entradas e saídas, 6 meses</Text>
         <View style={s.chart}>
           {series.map((r) => (
-            <View key={r.m} style={s.col}>
+            <View key={r.m} style={s.col} accessible accessibilityLabel={`${shortMonth(r.m)}: entradas ${formatBRL(r.in)}, saídas ${formatBRL(r.out)}`}>
               <View style={s.bars}>
                 <View style={[s.bar, { height: (r.in / max) * 110, backgroundColor: C.in }]} />
                 <View style={[s.bar, { height: (r.out / max) * 110, backgroundColor: C.out }]} />
@@ -55,10 +61,10 @@ export default function Reports() {
           <Text style={[s.lg, { color: C.out }]}>● Saídas</Text>
         </View>
 
-        <Text style={s.section}>Gastos por categoria</Text>
+        <Text style={s.section} accessibilityRole="header">Gastos por categoria</Text>
         {cats.length === 0 && <Text style={s.empty}>Sem saídas neste mês.</Text>}
         {cats.map(([id, v]) => (
-          <View key={id} style={{ marginBottom: 12 }}>
+          <View key={id} style={{ marginBottom: 12 }} accessible accessibilityLabel={`${catById(id).nome}: ${formatBRL(v)}, ${Math.round((v / totals.out) * 100)} por cento`}>
             <View style={s.catRow}>
               <Text style={s.catName}>{catById(id).nome}</Text>
               <Text style={s.catVal}>{formatBRL(v)} · {Math.round((v / totals.out) * 100)}%</Text>
@@ -67,13 +73,16 @@ export default function Reports() {
           </View>
         ))}
 
-        <TouchableOpacity style={s.btn} onPress={exportCSV}><Text style={s.btnTxt}>Compartilhar mês em CSV</Text></TouchableOpacity>
-        <TouchableOpacity style={[s.btn, s.danger]} onPress={confirmReset}><Text style={[s.btnTxt, { color: C.out }]}>Apagar todos os dados</Text></TouchableOpacity>
+        <Text style={s.section} accessibilityRole="header">Dados</Text>
+        <TouchableOpacity style={s.btn} onPress={exportCSV} accessibilityRole="button"><Text style={s.btnTxt}>Exportar mês em CSV</Text></TouchableOpacity>
+        <TouchableOpacity style={[s.btn, s.outline]} onPress={exportBackup} accessibilityRole="button"><Text style={[s.btnTxt, { color: C.primary }]}>Fazer backup (JSON)</Text></TouchableOpacity>
+        <TouchableOpacity style={[s.btn, s.outline]} onPress={importBackup} accessibilityRole="button"><Text style={[s.btnTxt, { color: C.primary }]}>Importar backup</Text></TouchableOpacity>
+        <TouchableOpacity style={[s.btn, s.danger]} onPress={confirmReset} accessibilityRole="button"><Text style={[s.btnTxt, { color: C.out }]}>Apagar todos os dados</Text></TouchableOpacity>
       </ScrollView>
     </SafeAreaView>
   );
 }
-const s = StyleSheet.create({
+const makeStyles = (C) => StyleSheet.create({
   safe: { flex: 1, backgroundColor: C.paper },
   section: { fontSize: 16, fontWeight: '700', color: C.ink, marginTop: 20, marginBottom: 12 },
   chart: { flexDirection: 'row', justifyContent: 'space-between', backgroundColor: C.card, borderRadius: 16, padding: 16 },
@@ -89,7 +98,8 @@ const s = StyleSheet.create({
   catVal: { color: C.muted, fontSize: 13 },
   track: { height: 8, backgroundColor: C.line, borderRadius: 4, overflow: 'hidden' },
   fill: { height: 8, backgroundColor: C.primary, borderRadius: 4 },
-  btn: { marginTop: 20, padding: 14, borderRadius: 12, backgroundColor: C.primary, alignItems: 'center' },
-  danger: { backgroundColor: 'transparent', borderWidth: 1, borderColor: C.out, marginTop: 10 },
-  btnTxt: { color: '#fff', fontWeight: '700' },
+  btn: { minHeight: 48, justifyContent: 'center', marginTop: 10, paddingHorizontal: 14, borderRadius: 12, backgroundColor: C.primary, alignItems: 'center' },
+  outline: { backgroundColor: 'transparent', borderWidth: 1, borderColor: C.primary },
+  danger: { backgroundColor: 'transparent', borderWidth: 1, borderColor: C.out, marginTop: 20 },
+  btnTxt: { color: C.onColor, fontWeight: '700' },
 });

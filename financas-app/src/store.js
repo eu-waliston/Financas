@@ -1,49 +1,56 @@
 import React, { createContext, useContext, useEffect, useMemo, useReducer, useState } from 'react';
-import AsyncStorage from '@react-native-async-storage/async-storage';
-import { currentYM } from './utils';
+import { AppState } from 'react-native';
+import { currentYM, todayISO } from './utils';
+import {
+  reducer, initialState, computeTotals, effectiveBudgets, exportData, accountBalance, cardUsed,
+  canRemoveAccount, canRemoveCard, buildInvoiceReminders,
+} from './logic';
+import { loadData, saveData, loadSettings, saveSettings, DEFAULT_SETTINGS } from './storage';
+import { syncReminders } from './notifications';
 
-const KEY = '@financas:v1';
 const Ctx = createContext(null);
 export const useFinance = () => useContext(Ctx);
 
-function reducer(s, a) {
-  switch (a.type) {
-    case 'load':
-      return { ...s, ...a.data, loaded: true };
-    case 'save': {
-      const exists = s.transactions.some((t) => t.id === a.tx.id);
-      return {
-        ...s,
-        transactions: exists ? s.transactions.map((t) => (t.id === a.tx.id ? a.tx : t)) : [a.tx, ...s.transactions],
-      };
-    }
-    case 'remove':
-      return { ...s, transactions: s.transactions.filter((t) => t.id !== a.id) };
-    case 'budget':
-      return { ...s, budgets: { ...s.budgets, [a.id]: a.value } };
-    case 'reset':
-      return { transactions: [], budgets: {}, loaded: true };
-    default:
-      return s;
-  }
-}
-
 export function FinanceProvider({ children }) {
-  const [state, dispatch] = useReducer(reducer, { transactions: [], budgets: {}, loaded: false });
+  const [state, dispatch] = useReducer(reducer, undefined, initialState);
   const [month, setMonth] = useState(currentYM());
-  const [form, setForm] = useState({ visible: false, editing: null });
+  const [form, setForm] = useState({ visible: false, editing: null, preset: null });
+  const [settings, setSettings] = useState(DEFAULT_SETTINGS);
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
+  const [tick, setTick] = useState(0); // muda quando o app volta ao primeiro plano, para reagendar os avisos
 
   useEffect(() => {
-    AsyncStorage.getItem(KEY)
-      .then((raw) => dispatch({ type: 'load', data: raw ? JSON.parse(raw) : {} }))
-      .catch(() => dispatch({ type: 'load', data: {} }));
+    loadData().then((data) => dispatch({ type: 'load', data }));
+    loadSettings().then((v) => { setSettings(v); setSettingsLoaded(true); });
+  }, []);
+
+  // Cria os lançamentos recorrentes vencidos ao abrir o app e sempre que ele volta para o primeiro plano
+  useEffect(() => {
+    if (state.loaded) dispatch({ type: 'recurring-run', today: todayISO() });
+  }, [state.loaded]);
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (st) => {
+      if (st === 'active') {
+        dispatch({ type: 'recurring-run', today: todayISO() });
+        setTick((t) => t + 1);
+      }
+    });
+    return () => sub.remove();
   }, []);
 
   useEffect(() => {
-    if (state.loaded) {
-      AsyncStorage.setItem(KEY, JSON.stringify({ transactions: state.transactions, budgets: state.budgets })).catch(() => { });
-    }
-  }, [state.transactions, state.budgets, state.loaded]);
+    if (state.loaded) saveData(exportData(state)).catch(() => {});
+  }, [state]);
+
+  // Reagenda os lembretes sempre que cartões, lançamentos ou preferências mudam (com pequena espera)
+  useEffect(() => {
+    if (!state.loaded || !settingsLoaded) return undefined;
+    const id = setTimeout(() => {
+      const plan = settings.remind ? buildInvoiceReminders(state.cards, state.transactions, todayISO(), settings, new Date()) : [];
+      syncReminders(plan).catch(() => {});
+    }, 600);
+    return () => clearTimeout(id);
+  }, [state.loaded, state.cards, state.transactions, settings, settingsLoaded, tick]);
 
   const monthTx = useMemo(
     () =>
@@ -52,24 +59,52 @@ export function FinanceProvider({ children }) {
         .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : b.id.localeCompare(a.id))),
     [state.transactions, month]
   );
+  const totals = useMemo(() => computeTotals(monthTx), [monthTx]);
+  const budgets = useMemo(() => effectiveBudgets(state.budgets, month), [state.budgets, month]);
 
-  const totals = useMemo(() => {
-    const t = { in: 0, out: 0 };
-    const byCat = {};
-    monthTx.forEach((x) => {
-      t[x.type] += x.amount;
-      if (x.type === 'out') byCat[x.category] = (byCat[x.category] || 0) + x.amount;
-    });
-    return { ...t, saldo: t.in - t.out, byCat };
-  }, [monthTx]);
+  const today = todayISO();
+  const balances = useMemo(
+    () => Object.fromEntries(state.accounts.map((a) => [a.id, accountBalance(a, state.transactions, today)])),
+    [state.accounts, state.transactions, today]
+  );
+  const accountsTotal = useMemo(() => Object.values(balances).reduce((n, v) => n + v, 0), [balances]);
+  const cardsOwed = useMemo(
+    () => state.cards.reduce((n, c) => n + cardUsed(c, state.transactions), 0),
+    [state.cards, state.transactions]
+  );
+
+  // As remoções que podem ser recusadas devolvem o motivo (texto) ou null quando deu certo
+  const guarded = (check, action) => (id) => {
+    const reason = check(state, id);
+    if (!reason) dispatch({ ...action, id });
+    return reason;
+  };
 
   const value = {
-    state, month, setMonth, monthTx, totals, form,
-    openForm: (editing = null) => setForm({ visible: true, editing }),
-    closeForm: () => setForm({ visible: false, editing: null }),
+    state, month, setMonth, monthTx, totals, budgets, form, balances, accountsTotal, cardsOwed, today, settings,
+    updateSettings: (patch) =>
+      setSettings((prev) => {
+        const next = { ...prev, ...patch };
+        saveSettings(next).catch(() => {});
+        return next;
+      }),
+    openForm: (editing = null, preset = null) => setForm({ visible: true, editing, preset }),
+    closeForm: () => setForm({ visible: false, editing: null, preset: null }),
     saveTx: (tx) => dispatch({ type: 'save', tx }),
     removeTx: (id) => dispatch({ type: 'remove', id }),
-    setBudget: (id, v) => dispatch({ type: 'budget', id, value: v }),
+    setBudget: (id, cents) => dispatch({ type: 'budget', month, id, cents }),
+    saveAccount: (item) => dispatch({ type: 'account-save', item }),
+    removeAccount: guarded(canRemoveAccount, { type: 'account-remove' }),
+    saveCard: (item) => dispatch({ type: 'card-save', item }),
+    removeCard: guarded(canRemoveCard, { type: 'card-remove' }),
+    saveGoal: (item) => dispatch({ type: 'goal-save', item }),
+    removeGoal: (id) => dispatch({ type: 'goal-remove', id }),
+    saveRecurring: (item) => dispatch({ type: 'recurring-save', item, today: todayISO() }),
+    removeRecurring: (id) => dispatch({ type: 'recurring-remove', id }),
+    importData: (data) => {
+      dispatch({ type: 'load', data });
+      dispatch({ type: 'recurring-run', today: todayISO() });
+    },
     resetAll: () => dispatch({ type: 'reset' }),
   };
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
